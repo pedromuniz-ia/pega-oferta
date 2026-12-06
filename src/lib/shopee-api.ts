@@ -1,6 +1,7 @@
 import crypto from "node:crypto";
 import { getDb } from "./db";
 import type { LojaDetectada } from "./afiliado";
+import { isSubIdConventionEnabled } from "./feature-flags";
 
 /**
  * Shopee Affiliate Open API (Brasil).
@@ -76,6 +77,16 @@ export async function consultaShopee<T>(
 
 /** Sub-ID: so letras e numeros (o mesmo que a Shopee aceita). */
 function limparSub(v: string) {
+  if (isSubIdConventionEnabled()) {
+    return v
+      .normalize("NFD")
+      .replace(/[\u0300-\u036f]/g, "")
+      .replace(/[^A-Za-z0-9_]/g, "")
+      .replace(/_+/g, "_")
+      .replace(/^_+|_+$/g, "")
+      .slice(0, 40)
+      .replace(/_+$/g, "");
+  }
   return v.replace(/[^A-Za-z0-9]/g, "").slice(0, 40);
 }
 

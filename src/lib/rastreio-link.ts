@@ -29,9 +29,25 @@ const CODIGO_REDE: Record<string, string> = {
   linkedin: "in",
 };
 
+/** Check whether the Shopee Sub-ID underscore/grp_ convention is enabled. */
+function subIdConventionEnabled(): boolean {
+  return (typeof process !== "undefined" ? process.env?.PEGA_SUBID_CONVENCAO || "" : "").trim() === "1";
+}
+
 /** Sub-ID a partir do destino: codigo do canal + nome, so letras e numeros (a Shopee recusa simbolo). */
 export function subIdDoDestino(jid: string, nome: string): string {
   if (jid === "bio") return "bio";
+  if (subIdConventionEnabled() && jid.endsWith("@g.us")) {
+    const slugify = (s: string) =>
+      s
+        .normalize("NFD")
+        .replace(/[\u0300-\u036f]/g, "")
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, "_")
+        .replace(/^_+|_+$/g, "");
+    const slug = slugify(nome) || slugify(jid.split("@", 1)[0]);
+    return (slug ? `grp_${slug}` : "grp").slice(0, 40).replace(/_+$/g, "");
+  }
   let prefixo = jid.endsWith("@g.us") ? "wa" : "pg";
   let resto = nome || jid;
   // Canal das redes: "Instagram (story) · perfil" vira "ig" + perfil
@@ -50,6 +66,16 @@ export function subIdDoDestino(jid: string, nome: string): string {
 
 /** O sub-ID que a pessoa digitou, limpo. */
 export function limparSubId(v: string): string {
+  if (subIdConventionEnabled()) {
+    return v
+      .normalize("NFD")
+      .replace(/[\u0300-\u036f]/g, "")
+      .replace(/[^A-Za-z0-9_]/g, "")
+      .replace(/_+/g, "_")
+      .replace(/^_+|_+$/g, "")
+      .slice(0, 40)
+      .replace(/_+$/g, "");
+  }
   return v.normalize("NFD").replace(/[̀-ͯ]/g, "").replace(/[^A-Za-z0-9]/g, "").slice(0, 40);
 }
 

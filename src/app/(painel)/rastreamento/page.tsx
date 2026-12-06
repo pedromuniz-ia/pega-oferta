@@ -46,6 +46,7 @@ export interface Painel {
   ao_vivo: { total: number; fatias: number[]; ultimo: string };
   campeas: Array<{ id: string; titulo: string; loja: string; preco: number; imagem_url: string; cliques: number; unicos: number; canal: string }>;
   canais: Canal[];
+  por_subid?: Array<{ subid: string; vendas: number; valor: number; comissao: number; ultima_venda: string; canal: string }>;
   serie: Array<{ dia: string; posts: number; comissao: number; vendas: number; cliques: number }>;
   calor: { posts: number[][]; vendas: number[][]; cliques: number[][] };
   ultimas: Array<{ id: string; loja: string; produto: string; comissao: number; valor: number; comprado_em: string; canal: string; status: string }>;
@@ -591,6 +592,45 @@ export default function RastreamentoPage() {
           </>
         )}
       </section>
+
+      {(p.por_subid || []).some((s) => s.subid) && (
+        <section className="caixa overflow-hidden">
+          <div className="px-5 pb-3 pt-4">
+            <h2 className="text-[15px] font-bold text-tinta">Conversões por Sub-ID</h2>
+            <p className="text-xs text-tinta-3">Vendas agrupadas pelo identificador enviado no link da loja, incluindo cliques externos.</p>
+          </div>
+          <div
+            aria-hidden
+            className="hidden gap-x-4 border-t border-linha bg-rebaixo/50 px-5 py-2 text-[11px] font-semibold uppercase tracking-wide text-tinta-3 sm:grid sm:grid-cols-[minmax(0,1.2fr)_minmax(0,1.2fr)_70px_110px_110px]"
+          >
+            <span>Sub-ID</span>
+            <span>Canal</span>
+            <span className="text-right">Vendas</span>
+            <span className="text-right">Valor</span>
+            <span className="text-right">Comissão</span>
+          </div>
+          <ul className="divide-y divide-linha border-t border-linha">
+            {(p.por_subid || [])
+              .filter((s) => s.subid)
+              .map((s) => (
+                <li
+                  key={s.subid}
+                  className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4 gap-y-1.5 px-5 py-2.5 sm:grid-cols-[minmax(0,1.2fr)_minmax(0,1.2fr)_70px_110px_110px]"
+                >
+                  <span>
+                    <span className="num inline-block rounded-[7px] bg-rebaixo px-2 py-1 font-mono text-[11px] text-tinta-2">
+                      {s.subid}
+                    </span>
+                  </span>
+                  <span className="truncate text-xs text-tinta-2">{s.canal || "Externo"}</span>
+                  <span className="num text-right text-sm text-tinta">{s.vendas}</span>
+                  <span className="num hidden text-right text-sm text-tinta-2 sm:block">{reais(s.valor)}</span>
+                  <span className="num text-right text-sm font-semibold text-[var(--sec-rastreio-fg)]">{reais(s.comissao)}</span>
+                </li>
+              ))}
+          </ul>
+        </section>
+      )}
 
       <div className="grid gap-6 lg:grid-cols-[minmax(0,1.35fr)_minmax(0,1fr)]">
         <section className="caixa overflow-hidden">

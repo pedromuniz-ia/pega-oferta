@@ -4,7 +4,7 @@ import { listarGrupos } from "@/lib/grupos";
 import { credenciaisShopee } from "@/lib/shopee-api";
 import { getConfigOperacao } from "@/lib/db";
 import { CODIGO_BIO, JID_BIO, cliquesDesde, lerLinkProprio, linkProprioAtivo, salvarLinkProprio, testarLinkProprio } from "@/lib/link-proprio";
-import { rastreioDoDestino, salvarRastreio, sincronizarVendas, ultimaSincronizacao, vendasDesde } from "@/lib/rastreio";
+import { agruparVendasPorSubId, rastreioDoDestino, salvarRastreio, sincronizarVendas, ultimaSincronizacao, vendasDesde } from "@/lib/rastreio";
 
 export const dynamic = "force-dynamic";
 
@@ -45,7 +45,9 @@ function painel(dias: number) {
 
   const lista = [...grupos.map((g) => ({ jid: g.jid, nome: g.nome, instancia: g.instancia }))];
   // A pagina de link na bio entra como um canal quando o link proprio esta ligado ou ja teve visita
-  if (linkProprio.modo !== "nenhum" || cliquesPorDestino.has(JID_BIO)) lista.push({ jid: JID_BIO, nome: "Link na bio", instancia: "bio" });
+  if (linkProprio.modo !== "nenhum" || cliquesPorDestino.has(JID_BIO) || vendas.some((v) => v.subid === "bio")) {
+    lista.push({ jid: JID_BIO, nome: "Link na bio", instancia: "bio" });
+  }
   const canais = lista.map((g) => {
     const r = rastreioDoDestino(g.jid, g.nome);
     const minhas = vendas.filter((v) => v.subid && v.subid === r.subid);
@@ -125,6 +127,10 @@ function painel(dias: number) {
     ao_vivo: aoVivo(cliquesOferta),
     campeas: campeas(cliquesOferta, lista),
     canais: canais.sort((a, b) => b.comissao - a.comissao || b.posts - a.posts),
+    por_subid: agruparVendasPorSubId(vendas).map((s) => ({
+      ...s,
+      canal: s.subid ? canais.find((c) => c.rastreio.subid === s.subid)?.nome || "" : "",
+    })),
     serie: Array.from(serie.values()),
     calor: { posts: calorPosts, vendas: calorVendas, cliques: calorCliques },
     ultimas: vendas.slice(0, 12).map((v) => ({
@@ -228,6 +234,7 @@ export async function POST(req: Request) {
   }
   if (body.acao === "sincronizar") {
     const subids = new Set(listarGrupos().map((g) => rastreioDoDestino(g.jid, g.nome).subid));
+    subids.add("bio");
     const sync = await sincronizarVendas(subids);
     return NextResponse.json({ ...painel(dias), sync });
   }

@@ -93,6 +93,27 @@ export function salvarRastreio(
 // ---------- Link de cada canal na hora do envio ----------
 
 const longoShopee = new Map<string, string>();
+const RE_TRACKING_PARAM = /^(utm_|af_|sp_atk|xptdk|mmp_pid|uls_trackid|gads_)/i;
+
+/** Clean a direct shopee.com.br product URL locally without an HTTP fetch. */
+export function limparUrlProdutoShopee(urlStr: string): string | null {
+  if (!urlStr) return null;
+  try {
+    const u = new URL(urlStr.trim());
+    if (!/^https?:$/i.test(u.protocol)) return null;
+    const host = u.hostname.toLowerCase();
+    if (host === "s.shopee.com.br") return null;
+    if (!/(^|\.)shopee\.com\.br$/.test(host)) return null;
+    for (const p of Array.from(u.searchParams.keys())) {
+      if (RE_TRACKING_PARAM.test(p)) {
+        u.searchParams.delete(p);
+      }
+    }
+    return u.toString();
+  } catch {
+    return null;
+  }
+}
 
 /** O link curto da Shopee leva ao produto; abre uma vez para gerar outro com o sub-ID do canal. */
 async function produtoShopee(link: string): Promise<string> {
@@ -102,7 +123,7 @@ async function produtoShopee(link: string): Promise<string> {
   const u = new URL(res.url);
   if (!/(^|\.)shopee\.com\.br$/i.test(u.hostname)) throw new Error("Link da Shopee não abriu o produto.");
   for (const p of Array.from(u.searchParams.keys())) {
-    if (/^(utm_|af_|sp_atk|xptdk|mmp_pid|uls_trackid|gads_)/i.test(p)) u.searchParams.delete(p);
+    if (RE_TRACKING_PARAM.test(p)) u.searchParams.delete(p);
   }
   const limpo = u.toString();
   if (longoShopee.size > 2000) longoShopee.clear();
@@ -115,7 +136,7 @@ async function produtoShopee(link: string): Promise<string> {
  * creditando a sua conta (so perde a separacao por canal).
  */
 export async function linkDoDestino(
-  oferta: Pick<Oferta, "id" | "url_afiliado" | "loja">,
+  oferta: Pick<Oferta, "id" | "url_afiliado" | "loja"> & { url_original?: string },
   jid: string,
   nome: string,
   rede = ""
@@ -125,7 +146,10 @@ export async function linkDoDestino(
   try {
     const r = rastreioDoDestino(jid, nome);
     if (/(^|\.)shopee\.com\.br$/i.test(new URL(url).hostname) && credenciaisShopee() && r.subid) {
-      const produto = await produtoShopee(url);
+      const produto =
+        limparUrlProdutoShopee(oferta.url_original || "") ||
+        limparUrlProdutoShopee(url) ||
+        (await produtoShopee(url));
       const novo = await gerarLinkCurtoShopee(produto, credenciaisShopee(), ["pegaoferta", r.subid]);
       daLoja = novo.ok ? novo.link : url;
     } else {
@@ -258,4 +282,37 @@ export function vendasDesde(desde: string) {
   return db()
     .prepare("SELECT * FROM vendas WHERE comprado_em >= ? ORDER BY comprado_em DESC")
     .all(desde) as Array<{ id: string; loja: string; subid: string; produto: string; valor: number; comissao: number; status: string; comprado_em: string }>;
+}
+
+export interface ResumoSubId {
+  subid: string;
+  vendas: number;
+  valor: number;
+  comissao: number;
+  ultima_venda: string;
+}
+
+/** Group sales by Sub ID and sort by commission descending, then sales count descending. */
+export function agruparVendasPorSubId(
+  vendas: Array<{ subid: string; valor: number; comissao: number; comprado_em: string }>
+): ResumoSubId[] {
+  const mapa = new Map<string, ResumoSubId>();
+  for (const v of vendas) {
+    const subid = v.subid || "";
+    const atual = mapa.get(subid) || {
+      subid,
+      vendas: 0,
+      valor: 0,
+      comissao: 0,
+      ultima_venda: v.comprado_em,
+    };
+    atual.vendas++;
+    atual.valor += Number(v.valor) || 0;
+    atual.comissao += Number(v.comissao) || 0;
+    if (!atual.ultima_venda || v.comprado_em > atual.ultima_venda) {
+      atual.ultima_venda = v.comprado_em;
+    }
+    mapa.set(subid, atual);
+  }
+  return Array.from(mapa.values()).sort((a, b) => b.comissao - a.comissao || b.vendas - a.vendas);
 }
