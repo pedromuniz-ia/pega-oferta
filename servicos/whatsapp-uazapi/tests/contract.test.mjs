@@ -9,8 +9,11 @@ import { setTimeout as delay } from "node:timers/promises";
 import { createAdapterServer, loadConfigFromEnv, readInternalSecret } from "../src/server.ts";
 
 const apiToken = "fake-uazapi-token";
+const secondToken = "fake-second-token";
 const internalToken = "fake-internal-token";
 const group = "120363001@g.us";
+const rawQr = "aW1hZ2U=";
+const qr = `data:image/png;base64,${rawQr}`;
 const account = {
   status: "connected",
   name: "Offers",
@@ -64,6 +67,7 @@ after(async () => {
 
 async function adapter(overrides = {}) {
   const espelhoFile = overrides.espelhoFile ?? path.join(tempDirectory, `mirror-${servers.length}.json`);
+  const instanciasFile = overrides.instanciasFile ?? path.join(tempDirectory, `instances-${servers.length}.json`);
   const { server, warmStatus } = createAdapterServer({
     whatsappToken: internalToken,
     uazapiServer: upstreamUrl,
@@ -71,10 +75,12 @@ async function adapter(overrides = {}) {
     statusCacheTtlMs: 0,
     ...overrides,
     espelhoFile,
+    instanciasFile,
   });
   const base = await listen(server);
   return {
     espelhoFile,
+    instanciasFile,
     warmStatus,
     request: async (route, { token = internalToken, body, contentType, signal } = {}) => {
       const headers = {};
@@ -109,6 +115,9 @@ test("uses the configured token or creates and reuses the shared secret in the d
   const configured = loadConfigFromEnv(env);
   assert.equal(configured.whatsappToken, "panel");
   assert.equal(configured.espelhoFile, path.join(PEGA_DADOS_DIR, "uazapi-espelho.json"));
+  assert.equal(configured.instanciasFile, path.join(PEGA_DADOS_DIR, "uazapi-instancias.json"));
+  assert.equal(configured.allowLocalServer, false);
+  assert.equal(loadConfigFromEnv({ ...env, PEGA_PERMITIR_ENDPOINT_LOCAL: " 1 " }).allowLocalServer, true);
   assert.equal(loadConfigFromEnv({ ...env, WHATSAPP_TOKEN: " " }).whatsappToken, "internal");
 
   const secret = readInternalSecret({ PEGA_DADOS_DIR });
@@ -118,6 +127,7 @@ test("uses the configured token or creates and reuses the shared secret in the d
   assert.equal((await stat(secretFile)).mode & 0o777, 0o600);
   assert.equal(loadConfigFromEnv({ PEGA_DADOS_DIR }).whatsappToken, secret);
   assert.equal(loadConfigFromEnv({ WHATSAPP_TOKEN: "panel" }).espelhoFile, path.resolve(".espelho.json"));
+  assert.equal(loadConfigFromEnv({ WHATSAPP_TOKEN: "panel" }).instanciasFile, path.resolve(".uazapi-instancias.json"));
 });
 
 test("maps instance status and account details using the upstream instance token", async () => {
@@ -135,6 +145,7 @@ test("maps instance status and account details using the upstream instance token
       numero: "5511900000001",
       grupos_count: 0,
       ultima_queda: account.lastDisconnect,
+      gerenciada: false,
     }],
   }]);
   for (const [status, expected] of [
@@ -189,22 +200,10 @@ test("serves disconnected responses when either upstream setting is missing", as
     assert.equal(code, 200);
     assert.equal(status.estado, "desconectado");
     assert.equal(status.numero, null);
+    assert.deepEqual(status.instancias, []);
     assert.deepEqual(await request("/grupos"), [200, { grupos: [] }]);
     assert.equal((await request("/enviar", { body: { destino: group, texto: "Offer" } }))[0], 503);
   }
-  assert.deepEqual(calls, []);
-});
-
-test("connection actions return the principal instance without connecting or disconnecting", async () => {
-  const { request } = await adapter();
-  const [code, connect] = await request("/conectar", { body: { nova: true, nome: "Ignored" } });
-  assert.equal(code, 200);
-  assert.equal(connect.ok, true);
-  assert.equal(connect.qr, null);
-  assert.equal(connect.instancia.id, "principal");
-  assert.deepEqual(await request("/desconectar", { body: {} }), [200, {
-    ok: true, instancia: "principal", qr: null,
-  }]);
   assert.deepEqual(calls, []);
 });
 
@@ -363,4 +362,309 @@ test("enforces request and upstream response size caps", async () => {
     [503, { erro: "Falha no envio pelo WhatsApp." }],
   );
   assert.deepEqual(calls.map(({ url }) => url), ["/send/text"]);
+});
+
+function register(request, token, fields = {}) {
+  return request("/conectar", { body: { nova: true, nome: "Secondary", token, ...fields } });
+}
+
+test("registers instances with per-instance tokens, persists them privately and restores them on restart", async () => {
+  let otherServerCalls = 0;
+  const otherServer = await listen(createServer((req, res) => {
+    otherServerCalls++;
+    assert.equal(req.url, "/instance/status");
+    assert.equal(req.headers.token, secondToken);
+    res.end(JSON.stringify({ instance: { ...account, owner: "5511900000002", token: secondToken } }));
+  }));
+  const config = { uazapiInstanceToken: undefined, allowLocalServer: true };
+  const { request, instanciasFile } = await adapter(config);
+  const first = await register(request, apiToken, { nome: "Main" });
+  const second = await register(request, secondToken, { uazapi_server: otherServer });
+  assert.equal(first[0], 200);
+  assert.equal(first[1].instancia.id, "principal");
+  assert.equal(second[0], 200);
+  const id = second[1].instancia.id;
+  assert.match(id, /^wa_[a-z0-9]+$/);
+  assert.equal(otherServerCalls, 1);
+  assert.deepEqual(calls, [statusCall]);
+  assert.equal((await stat(instanciasFile)).mode & 0o777, 0o600);
+  assert.deepEqual(JSON.parse(await readFile(instanciasFile, "utf8")), [
+    { id: "principal", nome: "Main", server: upstreamUrl, token: apiToken },
+    { id, nome: "Secondary", server: otherServer, token: secondToken },
+  ]);
+  const restarted = await adapter({ ...config, uazapiInstanceToken: "env-token-shadowed-by-file", instanciasFile });
+  const status = (await restarted.request("/status"))[1];
+  assert.equal(status.estado, "conectado");
+  assert.equal(status.numero, "5511900000001");
+  assert.deepEqual(status.instancias.map(({ id, nome, numero, gerenciada }) => ({ id, nome, numero, gerenciada })), [
+    { id: "principal", nome: "Main", numero: "5511900000001", gerenciada: true },
+    { id, nome: "Secondary", numero: "5511900000002", gerenciada: true },
+  ]);
+  assert.deepEqual(calls, [statusCall, statusCall]);
+  assert.equal(otherServerCalls, 2);
+  assert.doesNotMatch(JSON.stringify([first, second, status]), /token|env-token-shadowed-by-file/i);
+});
+
+test("rejects missing tokens and invalid upstream credentials without saving", async () => {
+  const { request, instanciasFile } = await adapter({ uazapiInstanceToken: undefined });
+  assert.deepEqual(await register(request, "  "), [400, { erro: "Informe o token da instancia uazapi." }]);
+  assert.deepEqual(calls, []);
+  for (const invalidReply of [[401, {}], [200, { success: false }], [200, { unrelated: true }], [200, { status: "unauthorized" }]]) {
+    reply = () => invalidReply;
+    assert.deepEqual(await register(request, "rejected-token"), [
+      400, { erro: "Token ou servidor uazapi invalido ou inacessivel." },
+    ]);
+  }
+  assert.deepEqual(calls.map(({ token, url }) => [token, url]), Array(4).fill(["rejected-token", "/instance/status"]));
+  await assert.rejects(stat(instanciasFile), { code: "ENOENT" });
+  assert.deepEqual((await request("/status"))[1].instancias, []);
+});
+
+test("blocks private or malformed servers while allowing the exact operator origin", async () => {
+  const { request } = await adapter({ allowLocalServer: false });
+  for (const uazapi_server of [
+    upstreamUrl.replace("127.0.0.1", "localhost"),
+    upstreamUrl.replace("127.0.0.1", "localhost.localdomain"),
+    "http://127.1:1", "http://[::1]", "ftp://example.com", "invalid",
+    `http://user:password@${new URL(upstreamUrl).host}`, `${upstreamUrl}?key=value`, `${upstreamUrl}#fragment`, true,
+  ]) {
+    assert.deepEqual(await register(request, secondToken, { uazapi_server }), [
+      400, { erro: "URL do servidor uazapi invalida ou bloqueada." },
+    ]);
+  }
+  assert.deepEqual(calls, []);
+  assert.equal((await register(request, secondToken, { server: upstreamUrl }))[0], 200);
+  assert.deepEqual(calls, [{ ...statusCall, token: secondToken }]);
+});
+
+test("normalizes QR codes from status and drops them once connected", async () => {
+  const { request } = await adapter();
+  for (const payload of [
+    { instance: { qrcode: rawQr } }, { qrcode: qr }, { qr: rawQr }, { base64: rawQr }, { data: { qrcode: rawQr } },
+  ]) {
+    reply = () => [200, payload];
+    const [, body] = await request("/status?forcar=1");
+    assert.equal(body.estado, "aguardando_qr");
+    assert.equal(body.qr, qr);
+  }
+  for (const status of ["qr", "qrcode", "waiting_qr", "pair", "pairing"]) {
+    reply = () => [200, { status, qrcode: "https://example.org/qr" }];
+    const [, body] = await request("/status?forcar=1");
+    assert.equal(body.estado, "aguardando_qr");
+    assert.equal(body.qr, null);
+  }
+  reply = () => [200, { instance: { ...account, qrcode: qr } }];
+  assert.equal((await request("/status"))[1].qr, null);
+});
+
+test("connects the requested instance and falls back to status when the response has no state", async () => {
+  const { request } = await adapter({ statusCacheTtlMs: 5_000 });
+  const second = await register(request, secondToken);
+  assert.equal(second[0], 200);
+  const id = second[1].instancia.id;
+  calls.length = 0;
+  reply = ({ url }) => url === "/instance/connect" ? [200, { instance: { qrcode: rawQr } }] : [200, { status: "waiting_qr" }];
+  const [code, connected] = await request("/conectar", { body: { instancia: id } });
+  assert.equal(code, 200);
+  assert.equal(connected.estado, "aguardando_qr");
+  assert.equal(connected.qr, qr);
+  assert.equal(connected.instancia.id, id);
+  assert.equal(connected.instancia.qr, qr);
+  assert.deepEqual(calls, [{ method: "POST", url: "/instance/connect", token: secondToken, body: {} }]);
+  assert.equal((await request("/status"))[1].instancias[1].qr, qr);
+
+  calls.length = 0;
+  reply = ({ url }) => url === "/instance/connect" ? [200, { ok: true }] : [200, { instance: account }];
+  assert.equal((await request("/conectar", { body: { instancia: id } }))[1].estado, "conectado");
+  assert.deepEqual(calls.map(({ url, token }) => [url, token]), [
+    ["/instance/connect", secondToken], ["/instance/status", secondToken],
+  ]);
+  reply = ({ url }) => url === "/instance/connect"
+    ? [200, { status: "pairing" }] : [200, { instance: { status: "pairing", qrcode: rawQr } }];
+  assert.equal((await request("/conectar", { body: { instancia: id } }))[1].qr, qr);
+  assert.deepEqual(await request("/conectar", { body: { instancia: "unknown" } }), [
+    404, { erro: "Instancia nao encontrada." },
+  ]);
+  reply = () => [500, {}];
+  assert.deepEqual(await request("/conectar", { body: {} }), [
+    503, { erro: "Nao foi possivel conectar esta instancia na uazapi." },
+  ]);
+});
+
+test("registration attempts pairing for a disconnected instance and keeps valid credentials when pairing fails", async () => {
+  const { request } = await adapter({ uazapiInstanceToken: undefined, statusCacheTtlMs: 5_000 });
+  reply = ({ url }) => url === "/instance/status" ? [200, { status: "disconnected" }] : [200, { base64: rawQr }];
+  const [code, connected] = await register(request, apiToken);
+  assert.equal(code, 200);
+  assert.equal(connected.estado, "aguardando_qr");
+  assert.equal(connected.qr, qr);
+  assert.equal((await request("/status"))[1].qr, qr);
+  assert.deepEqual(calls.map(({ url }) => url), ["/instance/status", "/instance/connect"]);
+
+  reply = ({ url, token }) => url === "/instance/status"
+    ? [200, token === secondToken ? { instance: account } : { status: "disconnected" }]
+    : [500, {}];
+  const second = await register(request, secondToken);
+  assert.equal(second[0], 200);
+  const status = (await request("/status"))[1];
+  assert.equal(status.estado, "conectado");
+  assert.equal(status.qr, null);
+  assert.equal(status.numero, "5511900000001");
+  const added = await register(request, "third-fake-token", { nome: "Third" });
+  assert.equal(added[0], 200);
+  assert.equal(added[1].estado, "desconectado");
+  assert.equal((await request("/status"))[1].instancias.length, 3);
+});
+
+test("disconnects only the requested instance, clears its cache and keeps it registered for reconnect", async () => {
+  const { request } = await adapter({ statusCacheTtlMs: 5_000 });
+  const second = await register(request, secondToken);
+  const id = second[1].instancia?.id;
+  assert.ok(id);
+  reply = ({ url }) => {
+    if (url === "/group/list") return [200, { groups: [{ JID: group }] }];
+    if (url === "/instance/disconnect") return [200, { ok: true }];
+    if (url === "/instance/connect") return [200, { qrcode: rawQr }];
+    return [200, { instance: account }];
+  };
+  assert.equal((await request("/grupos"))[1].grupos.length, 1);
+  calls.length = 0;
+  assert.deepEqual(await request("/desconectar", { body: { instancia: id } }), [200, { ok: true, instancia: id, qr: null }]);
+  assert.deepEqual(await request("/desconectar", { body: { instancia: "unknown" } }), [
+    404, { erro: "Instancia nao encontrada." },
+  ]);
+  const [, status] = await request("/status");
+  assert.equal(status.instancias[0].estado, "conectado");
+  assert.deepEqual(status.instancias[1], {
+    id, nome: "Secondary", estado: "desconectado", qr: null, numero: null, grupos_count: 0, ultima_queda: "",
+    gerenciada: true,
+  });
+  assert.deepEqual(await request(`/grupos?instancia=${id}`), [200, { grupos: [] }]);
+  assert.deepEqual(calls, [{ method: "POST", url: "/instance/disconnect", token: secondToken, body: {} }]);
+  assert.equal((await request("/conectar", { body: { instancia: id } }))[1].qr, qr);
+});
+
+test("unlinks file-backed instances locally and refuses to unlink the environment instance", async () => {
+  const { request, instanciasFile } = await adapter();
+  const second = await register(request, secondToken);
+  const id = second[1].instancia?.id;
+  assert.ok(id);
+  calls.length = 0;
+  assert.deepEqual(await request("/remover", { body: { instancia: "principal" } }), [
+    400, { erro: "Esta instancia vem do .env; remova UAZAPI_INSTANCE_TOKEN no ambiente." },
+  ]);
+  assert.deepEqual(await request("/remover", { body: { instancia: id } }), [200, { ok: true, instancia: id }]);
+  assert.deepEqual(await request("/remover", { body: { instancia: id } }), [404, { erro: "Instancia nao encontrada." }]);
+  assert.deepEqual(calls, []);
+  assert.deepEqual(JSON.parse(await readFile(instanciasFile, "utf8")), []);
+  assert.equal((await stat(instanciasFile)).mode & 0o777, 0o600);
+  const restarted = await adapter({ instanciasFile });
+  assert.deepEqual((await restarted.request("/status"))[1].instancias.map(({ id }) => id), ["principal"]);
+});
+
+test("refreshes status concurrently and keeps slow instances within the panel deadline", async () => {
+  const { request } = await adapter({ statusCacheTtlMs: 5_000 });
+  const second = await register(request, secondToken);
+  assert.equal(second[0], 200);
+  calls.length = 0;
+  reply = async ({ token }) => {
+    await delay(token === apiToken ? 600 : 50);
+    return [200, { instance: account }];
+  };
+  const requests = await Promise.all([
+    request("/status?forcar=1", { signal: AbortSignal.timeout(550) }),
+    request("/status?forcar=1", { signal: AbortSignal.timeout(550) }),
+  ]);
+  for (const [code, status] of requests) {
+    assert.equal(code, 200);
+    assert.deepEqual(status.instancias.map(({ estado }) => estado), ["desconectado", "conectado"]);
+    assert.equal(status.estado, "conectado");
+  }
+  await delay(225);
+  assert.deepEqual(calls, [statusCall, { ...statusCall, token: secondToken }]);
+  assert.equal((await request("/status"))[1].instancias[0].estado, "conectado");
+});
+
+test("routes groups, invites and sends by instance with separate caches", async () => {
+  const { request } = await adapter({ statusCacheTtlMs: 5_000 });
+  const second = await register(request, secondToken);
+  const id = second[1].instancia?.id;
+  assert.ok(id);
+  reply = async ({ url, token }) => {
+    const secondary = token === secondToken;
+    if (url === "/instance/status") return [200, { instance: { ...account, owner: secondary ? "5511900000002" : account.owner } }];
+    if (url === "/group/list") {
+      await delay(30);
+      return [200, { groups: [{ JID: group }, { JID: secondary ? "2@g.us" : group }] }];
+    }
+    if (url.startsWith("/group/invitelink/")) return [200, { code: secondary ? "second" : "first" }];
+    if (url === "/send/text") return [200, { id: secondary ? "second-message" : "first-message" }];
+    return [404, {}];
+  };
+
+  assert.deepEqual((await request(`/grupos?instancia=${id}&forcar=1`))[1].grupos.map(({ jid, instancia, instancia_nome, numero }) => [jid, instancia, instancia_nome, numero]), [
+    [group, id, "Secondary", "5511900000002"], ["2@g.us", id, "Secondary", "5511900000002"],
+  ]);
+  assert.equal((await request("/espelho", { body: { grupos: [group] } }))[0], 200);
+  const [defaultGroups, allGroups] = await Promise.all([
+    request("/grupos?forcar=1"), request("/grupos?instancia=todas&forcar=1"),
+  ]);
+  assert.deepEqual(defaultGroups[1].grupos.map(({ jid, instancia }) => [jid, instancia]), [
+    [group, "principal"], ["2@g.us", id],
+  ]);
+  assert.deepEqual(allGroups[1].grupos.map(({ jid, instancia, espelhando }) => [jid, instancia, espelhando]), [
+    [group, "principal", true], [group, id, true], ["2@g.us", id, false],
+  ]);
+  assert.deepEqual(calls.filter(({ url }) => url === "/group/list").map(({ token }) => token), [secondToken, apiToken, secondToken]);
+  assert.deepEqual((await request("/status"))[1].instancias.map(({ grupos_count }) => grupos_count), [1, 2]);
+
+  assert.deepEqual(await request(`/convite?jid=${group}&instancia=${id}`), [200, { ok: true, link: "https://chat.whatsapp.com/second" }]);
+  assert.deepEqual(await request(`/convite?jid=${group}`), [200, { ok: true, link: "https://chat.whatsapp.com/first" }]);
+  const body = { destino: group, texto: "Offer" };
+  assert.deepEqual(await request("/enviar", { body: { ...body, instancia: id } }), [200, { ok: true, id: "second-message", instancia: id }]);
+  assert.deepEqual(await request("/enviar", { body }), [200, { ok: true, id: "first-message", instancia: "principal" }]);
+
+  reply = ({ token }) => [200, { status: token === secondToken ? "disconnected" : "connected" }];
+  await request("/status?forcar=1");
+  calls.length = 0;
+  assert.deepEqual(await request("/enviar", { body: { ...body, instancia: id } }), [
+    503, { erro: 'O WhatsApp "Secondary" desse grupo esta desconectado. Reconecte em Conexoes.' },
+  ]);
+  assert.equal((await request(`/convite?jid=${group}&instancia=${id}`))[0], 400);
+  assert.deepEqual(calls, []);
+});
+
+test("rejects unsafe QR data URLs, duplicate token registrations, and defaults disconnect to first instance", async () => {
+  const { request } = await adapter({ uazapiInstanceToken: "" });
+
+  reply = () => [200, { status: "waiting_qr", qrcode: "data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=" }];
+  const regSvg = await register(request, secondToken, { nome: "Chip".repeat(30) });
+  assert.equal(regSvg[0], 200);
+  assert.equal(regSvg[1].qr, null);
+  assert.equal(regSvg[1].instancia.nome.length, 80);
+
+  reply = () => [200, { status: "waiting_qr", qrcode: "javascript:alert(1)" }];
+  const connJs = await request("/conectar", { body: { instancia: regSvg[1].instancia.id } });
+  assert.equal(connJs[0], 200);
+  assert.equal(connJs[1].qr, null);
+
+  assert.deepEqual(await register(request, secondToken, { nome: "Duplicate" }), [
+    409, { erro: "Esta instancia uazapi ja esta cadastrada." },
+  ]);
+
+  assert.deepEqual(await request("/remover", { body: { instancia: regSvg[1].instancia.id } }), [
+    200, { ok: true, instancia: regSvg[1].instancia.id },
+  ]);
+
+  // Register via principal-less path? Ensure first non-principal ID falls back cleanly on /desconectar {}
+  await register(request, apiToken, { nome: "Primary" });
+  reply = () => [200, { status: "connected", instance: account }];
+  const second = await register(request, secondToken, { nome: "Secondary" });
+  await request("/remover", { body: { instancia: "principal" } });
+  calls.length = 0;
+  reply = () => [200, { ok: true }];
+  assert.deepEqual(await request("/desconectar", { body: {} }), [
+    200, { ok: true, instancia: second[1].instancia.id, qr: null },
+  ]);
+  assert.deepEqual(calls, [{ method: "POST", url: "/instance/disconnect", token: secondToken, body: {} }]);
 });

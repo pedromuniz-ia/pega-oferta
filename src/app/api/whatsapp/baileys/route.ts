@@ -1,9 +1,10 @@
 import { NextResponse } from "next/server";
 import { cabecalhosWhatsapp } from "@/lib/segredo-interno";
 import { emModoTeste, MSG_MODO_TESTE } from "@/lib/disparador";
+import { isUazapiEnabled } from "@/lib/feature-flags";
 
 const WA_URL = (process.env.WHATSAPP_URL || "http://127.0.0.1:4320").replace(/\/+$/, "");
-const ACOES = new Set(["conectar", "desconectar", "espelho", "enviar"]);
+const ACOES = new Set(["conectar", "desconectar", "espelho", "enviar", "remover"]);
 
 function headers() {
   return { "Content-Type": "application/json", ...cabecalhosWhatsapp() };
@@ -65,17 +66,19 @@ export async function GET(req: Request) {
 
 export async function POST(req: Request) {
   const body = (await req.json().catch(() => ({}))) as {
-    acao?: "conectar" | "desconectar" | "espelho" | "enviar";
+    acao?: "conectar" | "desconectar" | "espelho" | "enviar" | "remover";
     instancia?: string;
     nova?: boolean;
     nome?: string;
+    token?: string;
+    uazapi_server?: string;
     grupos?: string[];
     destino?: string;
     texto?: string;
     imagem_url?: string;
   };
   const acao = body.acao || "conectar";
-  if (!ACOES.has(acao)) {
+  if (!ACOES.has(acao) || (acao === "remover" && !isUazapiEnabled())) {
     return NextResponse.json({ erro: "Acao invalida." }, { status: 400 });
   }
 

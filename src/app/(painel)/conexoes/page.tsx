@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
+import { useFeatureFlags } from "@/components/feature-flags";
 import { PageHeader } from "@/components/ui/page-header";
 import { Gaveta } from "@/components/ui/gaveta";
 import Link from "next/link";
@@ -38,6 +39,7 @@ interface InstanciaBaileys {
   numero: string | null;
   grupos_count?: number;
   ultima_queda?: string;
+  gerenciada?: boolean;
 }
 
 interface StatusBaileys {
@@ -66,10 +68,15 @@ const LABELS_TIPO: Record<Conexao["tipo"], string> = {
 };
 
 export default function ConexoesPage() {
+  const { whatsappProvider } = useFeatureFlags();
+  const ehUazapi = whatsappProvider === "uazapi";
   const [conexoes, setConexoes] = useState<Conexao[]>([]);
   const [gaveta, setGaveta] = useState(false);
   const [gavetaNovoWa, setGavetaNovoWa] = useState(false);
   const [nomeNovoWa, setNomeNovoWa] = useState("");
+  const [uazapiToken, setUazapiToken] = useState("");
+  const [uazapiServer, setUazapiServer] = useState("");
+  const [whatsappError, setWhatsappError] = useState<string | null>(null);
   const [baileys, setBaileys] = useState<StatusBaileys>({
     online: false,
     estado: "offline",
@@ -127,24 +134,37 @@ export default function ConexoesPage() {
     return () => window.clearInterval(t);
   }, [baileys.instancias, carregar]);
 
-  async function acaoBaileys(acao: "conectar" | "desconectar", instanciaId = "principal") {
+  async function acaoBaileys(acao: "conectar" | "desconectar" | "remover", instanciaId = "principal") {
+    if (acao === "remover" && !window.confirm("Desvincular esta instância do Pega Oferta? Ela continuará existindo na uazapi.")) return;
     setAcaoWaId(instanciaId);
     setAviso(null);
+    setWhatsappError(null);
     try {
       const res = await fetch("/api/whatsapp/baileys", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ acao, instancia: instanciaId }),
       });
-      const data = (await res.json()) as { erro?: string };
+      const data = (await res.json()) as { erro?: string; estado?: string };
+      if (ehUazapi && !res.ok) {
+        setWhatsappError(data.erro || "Não foi possível atualizar esta instância uazapi.");
+        return;
+      }
       if (!res.ok && data.erro) setAviso(data.erro);
       else
         setAviso(
-          acao === "conectar"
-            ? "Gerando QR Code... aguarde 2 segundos e escaneie no WhatsApp."
-            : "Sessão desconectada."
+          acao === "remover"
+            ? "Instância desvinculada."
+            : acao === "conectar"
+              ? ehUazapi && data.estado === "conectado"
+                ? "Instância conectada."
+                : "Gerando QR Code... aguarde 2 segundos e escaneie no WhatsApp."
+              : "Sessão desconectada."
         );
       await carregar();
+    } catch (error) {
+      if (!ehUazapi) throw error;
+      setWhatsappError("Não foi possível atualizar esta instância uazapi.");
     } finally {
       setAcaoWaId(null);
     }
@@ -154,6 +174,8 @@ export default function ConexoesPage() {
     e.preventDefault();
     setAcaoWaId("nova");
     setAviso(null);
+    setWhatsappError(null);
+    const server = uazapiServer.trim();
     try {
       const res = await fetch("/api/whatsapp/baileys", {
         method: "POST",
@@ -162,17 +184,31 @@ export default function ConexoesPage() {
           acao: "conectar",
           nova: true,
           nome: nomeNovoWa.trim() || `WhatsApp ${(baileys.instancias?.length || 1) + 1}`,
+          ...(ehUazapi ? { token: uazapiToken.trim(), ...(server ? { uazapi_server: server } : {}) } : {}),
         }),
       });
-      const data = (await res.json()) as { erro?: string };
+      const data = (await res.json()) as { erro?: string; qr?: string | null };
+      if (ehUazapi && !res.ok) {
+        setWhatsappError(data.erro || "Não foi possível cadastrar a instância uazapi.");
+        return;
+      }
       if (!res.ok && data.erro) {
         setAviso(data.erro);
       } else {
         setNomeNovoWa("");
+        if (ehUazapi) {
+          setUazapiToken("");
+          setUazapiServer("");
+        }
         setGavetaNovoWa(false);
-        setAviso("Novo WhatsApp criado! Escaneie o QR Code que apareceu no card abaixo.");
+        setAviso(ehUazapi && !data.qr
+          ? "Instância uazapi cadastrada."
+          : "Novo WhatsApp criado! Escaneie o QR Code que apareceu no card abaixo.");
       }
       await carregar();
+    } catch (error) {
+      if (!ehUazapi) throw error;
+      setWhatsappError("Não foi possível atualizar a lista de instâncias uazapi.");
     } finally {
       setAcaoWaId(null);
     }
@@ -252,8 +288,9 @@ export default function ConexoesPage() {
     await carregar();
   }
 
-  const instanciasWa: InstanciaBaileys[] =
-    baileys.instancias && baileys.instancias.length > 0
+  const instanciasWa: InstanciaBaileys[] = ehUazapi
+    ? baileys.instancias ?? []
+    : baileys.instancias && baileys.instancias.length > 0
       ? baileys.instancias
       : [
           {
@@ -277,11 +314,14 @@ export default function ConexoesPage() {
           <>
             <button
               type="button"
-              onClick={() => setGavetaNovoWa(true)}
+              onClick={() => {
+                setWhatsappError(null);
+                setGavetaNovoWa(true);
+              }}
               className="inline-flex h-10 items-center gap-2 rounded-[10px] border border-linha-forte bg-superficie px-4 text-sm font-semibold text-tinta transition hover:bg-rebaixo"
             >
               <QrCode className="h-4 w-4" />
-              <span>+ Outro WhatsApp (QR)</span>
+              <span>{ehUazapi ? "Adicionar instância uazapi" : "+ Outro WhatsApp (QR)"}</span>
             </button>
             <button
               type="button"
@@ -300,6 +340,11 @@ export default function ConexoesPage() {
           <Check className="h-4 w-4 shrink-0" />
           <span>{aviso}</span>
         </div>
+      )}
+      {ehUazapi && whatsappError && !gavetaNovoWa && (
+        <p role="alert" className="rounded-[12px] border border-erro/30 px-4 py-3 text-sm font-medium text-erro">
+          {whatsappError}
+        </p>
       )}
 
       {/* MULTI-WHATSAPP BAILEYS (QR CODE) */}
@@ -324,9 +369,38 @@ export default function ConexoesPage() {
         </div>
 
         <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+          {ehUazapi && instanciasWa.length === 0 && (
+            <article className="caixa p-6 lg:col-span-2">
+              <h3 className="display text-lg font-extrabold text-tinta">Nenhuma instância uazapi cadastrada</h3>
+              <p className="mt-1 text-sm text-tinta-3">
+                Crie uma instância na uazapi e use o botão Adicionar instância uazapi para cadastrar o token individual aqui.
+              </p>
+            </article>
+          )}
           {instanciasWa.map((inst, idx) => {
             const conectado = inst.estado === "conectado";
             const ocupado = acaoWaId === inst.id;
+            const connectionButton = (
+              <button
+                type="button"
+                disabled={ocupado}
+                onClick={() => acaoBaileys(conectado ? "desconectar" : "conectar", inst.id)}
+                className={
+                  idx === 0
+                    ? "inline-flex h-10 shrink-0 items-center gap-1.5 rounded-[10px] bg-white px-4 text-xs font-bold text-[#181614] hover:bg-white/90 disabled:opacity-60"
+                    : "inline-flex h-10 shrink-0 items-center gap-1.5 rounded-[10px] bg-acao px-4 text-xs font-semibold text-acao-texto hover:bg-acao-forte disabled:opacity-60"
+                }
+              >
+                <QrCode className="h-3.5 w-3.5" />
+                <span>
+                  {conectado
+                    ? "Desconectar"
+                    : ocupado
+                    ? "Gerando..."
+                    : "Gerar QR Code"}
+                </span>
+              </button>
+            );
             return (
               <article
                 key={inst.id}
@@ -397,25 +471,22 @@ export default function ConexoesPage() {
                     )}
                   </div>
 
-                  <button
-                    type="button"
-                    disabled={ocupado}
-                    onClick={() => acaoBaileys(conectado ? "desconectar" : "conectar", inst.id)}
-                    className={
-                      idx === 0
-                        ? "inline-flex h-10 shrink-0 items-center gap-1.5 rounded-[10px] bg-white px-4 text-xs font-bold text-[#181614] hover:bg-white/90 disabled:opacity-60"
-                        : "inline-flex h-10 shrink-0 items-center gap-1.5 rounded-[10px] bg-acao px-4 text-xs font-semibold text-acao-texto hover:bg-acao-forte disabled:opacity-60"
-                    }
-                  >
-                    <QrCode className="h-3.5 w-3.5" />
-                    <span>
-                      {conectado
-                        ? "Desconectar"
-                        : ocupado
-                        ? "Gerando..."
-                        : "Gerar QR Code"}
-                    </span>
-                  </button>
+                  {ehUazapi && inst.gerenciada ? (
+                    <div className="flex flex-wrap items-center justify-end gap-2">
+                      {connectionButton}
+                      <button
+                        type="button"
+                        disabled={ocupado}
+                        onClick={() => acaoBaileys("remover", inst.id)}
+                        className={`inline-flex h-10 items-center gap-1.5 rounded-[10px] border px-3 text-xs font-semibold disabled:opacity-60 ${
+                          idx === 0 ? "border-white/50 text-white hover:bg-white/15" : "border-linha-forte text-erro hover:border-erro"
+                        }`}
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                        Desvincular
+                      </button>
+                    </div>
+                  ) : connectionButton}
                 </div>
 
                 {inst.qr && (
@@ -631,9 +702,14 @@ export default function ConexoesPage() {
       {/* GAVETA: CONECTAR NOVO WHATSAPP BAILEYS */}
       <Gaveta
         aberta={gavetaNovoWa}
-        aoFechar={() => setGavetaNovoWa(false)}
+        aoFechar={() => {
+          setWhatsappError(null);
+          setUazapiToken("");
+          setUazapiServer("");
+          setGavetaNovoWa(false);
+        }}
         sobrelinha="MULTI-WHATSAPP"
-        titulo="Conectar outro WhatsApp (QR)"
+        titulo={ehUazapi ? "Adicionar instância uazapi" : "Conectar outro WhatsApp (QR)"}
         subtitulo="Cada WhatsApp tem sua própria sessão e QR Code. Depois você escolhe qual número dispara em cada grupo."
       >
         <form onSubmit={criarNovoWhatsapp} className="space-y-4">
@@ -650,13 +726,46 @@ export default function ConexoesPage() {
               className="campo"
             />
           </div>
+          {ehUazapi && (
+            <>
+              <label className="block">
+                <span className="mb-1 block text-xs font-semibold uppercase tracking-wider text-tinta-3">
+                  Token da instância uazapi
+                </span>
+                <input
+                  type="password"
+                  autoComplete="off"
+                  required
+                  value={uazapiToken}
+                  onChange={(e) => setUazapiToken(e.target.value)}
+                  className="campo"
+                />
+              </label>
+              <label className="block">
+                <span className="mb-1 block text-xs font-semibold uppercase tracking-wider text-tinta-3">
+                  URL do servidor uazapi
+                </span>
+                <input
+                  type="url"
+                  value={uazapiServer}
+                  onChange={(e) => setUazapiServer(e.target.value)}
+                  placeholder="Usa UAZAPI_SERVER do .env se vazio"
+                  className="campo"
+                />
+              </label>
+              <p className="text-xs text-tinta-3">
+                Cole apenas o token individual da instância criada na uazapi (nunca use admintoken).
+              </p>
+              {whatsappError && <p role="alert" className="text-sm font-medium text-erro">{whatsappError}</p>}
+            </>
+          )}
           <button
             type="submit"
             disabled={acaoWaId === "nova"}
             className="inline-flex h-11 w-full items-center justify-center gap-2 rounded-[10px] bg-acao px-4 text-sm font-semibold text-acao-texto hover:bg-acao-forte disabled:opacity-50"
           >
             <QrCode className="h-4 w-4" />
-            <span>{acaoWaId === "nova" ? "Criando..." : "Criar e gerar QR Code"}</span>
+            <span>{acaoWaId === "nova" ? "Criando..." : ehUazapi ? "Cadastrar instância" : "Criar e gerar QR Code"}</span>
           </button>
         </form>
       </Gaveta>

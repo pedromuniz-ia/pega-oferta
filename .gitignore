@@ -19,4 +19,6 @@ servicos/whatsapp/.espelho.json
 servicos/whatsapp/.instancias.json
 servicos/whatsapp/.sessao-*/
 servicos/whatsapp-uazapi/.espelho.json
+servicos/whatsapp-uazapi/.uazapi-instancias.json
 dados/uazapi-espelho.json
+dados/uazapi-instancias.json

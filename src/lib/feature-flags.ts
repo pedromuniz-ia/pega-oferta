@@ -2,6 +2,7 @@
 
 export interface FeatureFlags {
   hidePedagio: boolean;
+  whatsappProvider: "baileys" | "uazapi";
 }
 
 export function isPedagioHidden(env: NodeJS.ProcessEnv = process.env): boolean {
@@ -12,6 +13,13 @@ export function isSubIdConventionEnabled(env: NodeJS.ProcessEnv = process.env): 
   return (env.PEGA_SUBID_CONVENCAO || "").trim() === "1";
 }
 
+export function isUazapiEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
+  return (env.PEGA_WHATSAPP || "").trim().toLowerCase() === "uazapi";
+}
+
 export function getFeatureFlags(env: NodeJS.ProcessEnv = process.env): FeatureFlags {
-  return { hidePedagio: isPedagioHidden(env) };
+  return {
+    hidePedagio: isPedagioHidden(env),
+    whatsappProvider: isUazapiEnabled(env) ? "uazapi" : "baileys",
+  };
 }
