@@ -33,7 +33,9 @@ function subir(nome, comando, args, cwd, reiniciar = false, quedas = 0) {
 }
 
 const raiz = process.cwd();
-const waDir = path.join(raiz, "servicos", "whatsapp");
+const waUazapi = (process.env.PEGA_WHATSAPP || "").trim().toLowerCase() === "uazapi";
+const waDir = path.join(raiz, "servicos", waUazapi ? "whatsapp-uazapi" : "whatsapp");
+const waLabel = waUazapi ? "WhatsApp uazapi" : "WhatsApp QR";
 const appUrl = (process.env.APP_URL || "http://127.0.0.1:3000").replace(/\/+$/, "");
 const producao = process.argv.includes("--producao") || process.env.PEGA_PRODUCAO === "1";
 
@@ -77,12 +79,14 @@ if (producao && !fs.existsSync(path.join(raiz, ".next", "BUILD_ID"))) {
 }
 
 console.log(
-  `[tudo] Subindo pega-oferta ${producao ? "(PRODUCAO)" : "(desenvolvimento)"}: Web + WhatsApp QR + Coletor 20s + Piloto Automatico...`
+  `[tudo] Subindo pega-oferta ${producao ? "(PRODUCAO)" : "(desenvolvimento)"}: Web + ${waLabel} + Coletor 20s + Piloto Automatico...`
 );
 subir("web", "npm", ["run", producao ? "start" : "dev"], raiz);
 
 if (fs.existsSync(path.join(waDir, "node_modules"))) {
   subir("whatsapp", "npm", ["start"], waDir, true);
+} else if (waUazapi) {
+  subir("whatsapp", process.execPath, ["--experimental-strip-types", "src/index.ts"], waDir, true);
 } else {
   console.log("[tudo] servicos/whatsapp nao instalado. Rode: cd servicos/whatsapp && npm install");
 }
