@@ -7,6 +7,7 @@ import { aplicarTema, useTema } from "./tema";
 import { usePathname } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
 import { AvatarLogo } from "@/components/ui/avatar-logo";
+import { useFeatureFlags } from "@/components/feature-flags";
 import {
   LayoutDashboard,
   Tag,
@@ -134,9 +135,10 @@ function Cancela() {
 }
 
 /** Ainda falta pagar o pedagio? (guardado no navegador pela pagina Pedagio) */
-function usePedagioPendente(total = 4) {
+function usePedagioPendente(total = 4, enabled = true) {
   const [pendente, setPendente] = useState(false);
   useEffect(() => {
+    if (!enabled) return;
     const ler = () => {
       try {
         const pagos = JSON.parse(localStorage.getItem("pega-oferta:pedagio") || "[]") as string[];
@@ -152,8 +154,8 @@ function usePedagioPendente(total = 4) {
       window.removeEventListener("storage", ler);
       window.removeEventListener("pega-oferta:pedagio", ler);
     };
-  }, [total]);
-  return pendente;
+  }, [total, enabled]);
+  return enabled && pendente;
 }
 
 interface MenuItem {
@@ -314,7 +316,8 @@ export function Sidebar({
   const pathname = usePathname();
   const [abertoMobile, setAbertoMobile] = useState(false);
   const [recolhido, alternar] = useRecolhido();
-  const pedagioPendente = usePedagioPendente();
+  const { hidePedagio } = useFeatureFlags();
+  const pedagioPendente = usePedagioPendente(4, !hidePedagio);
 
   useEffect(() => {
     setAbertoMobile(false);
@@ -447,13 +450,17 @@ export function Sidebar({
           corFg: "var(--sec-ajustes-fg)",
           externo: true,
         },
-        {
-          href: "/pedagio",
-          label: "Pedágio",
-          icon: Ticket,
-          corBg: "var(--sec-ajustes-bg)",
-          corFg: "var(--sec-ajustes-fg)",
-        },
+        ...(hidePedagio
+          ? []
+          : [
+              {
+                href: "/pedagio",
+                label: "Pedágio",
+                icon: Ticket,
+                corBg: "var(--sec-ajustes-bg)",
+                corFg: "var(--sec-ajustes-fg)",
+              },
+            ]),
         {
           href: "/conta",
           label: "Conta",

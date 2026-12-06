@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useParams } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
 import { AvatarLogo } from "@/components/ui/avatar-logo";
+import { useFeatureFlags } from "@/components/feature-flags";
 import { ArrowRight, Check, QrCode, Radio, Save, Sparkles } from "lucide-react";
 
 const PASSOS = [
@@ -26,6 +27,7 @@ const chaveUrl = (u: string) =>
 
 export default function PassoOnboardingPage() {
   const params = useParams<{ passo: string }>();
+  const { hidePedagio } = useFeatureFlags();
   const passoAtual = (PASSOS.some((p) => p.id === params.passo) ? params.passo : "whatsapp") as PassoId;
   const idx = PASSOS.findIndex((p) => p.id === passoAtual);
   const proximo = PASSOS[idx + 1] ? `/instalar/${PASSOS[idx + 1].id}` : "/";
@@ -422,20 +424,22 @@ export default function PassoOnboardingPage() {
                 </ul>
               </div>
 
-              <Link
-                href="/pedagio"
-                className="caixa flex items-center justify-between gap-4 p-5 transition hover:border-linha-forte"
-              >
-                <div>
-                  <p className="font-display text-sm font-extrabold text-tinta">
-                    Antes de começar, o pedágio
-                  </p>
-                  <p className="mt-0.5 text-xs text-tinta-3">
-                    Quatro cliques que não custam nada e ajudam quem fez (@mongarde_ e @joaoedicao).
-                  </p>
-                </div>
-                <ArrowRight className="h-4 w-4 shrink-0 text-tinta-3" />
-              </Link>
+              {!hidePedagio && (
+                <Link
+                  href="/pedagio"
+                  className="caixa flex items-center justify-between gap-4 p-5 transition hover:border-linha-forte"
+                >
+                  <div>
+                    <p className="font-display text-sm font-extrabold text-tinta">
+                      Antes de começar, o pedágio
+                    </p>
+                    <p className="mt-0.5 text-xs text-tinta-3">
+                      Quatro cliques que não custam nada e ajudam quem fez (@mongarde_ e @joaoedicao).
+                    </p>
+                  </div>
+                  <ArrowRight className="h-4 w-4 shrink-0 text-tinta-3" />
+                </Link>
+              )}
 
               <div className="flex justify-end">
                 <Link

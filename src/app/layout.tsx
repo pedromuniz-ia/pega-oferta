@@ -5,6 +5,11 @@ import "@fontsource/ibm-plex-mono/400.css";
 import "@fontsource/ibm-plex-mono/500.css";
 import "@fontsource/ibm-plex-mono/600.css";
 import "./globals.css";
+import { FeatureFlagsProvider } from "@/components/feature-flags";
+import { getFeatureFlags } from "@/lib/feature-flags";
+
+// Read env flags per request, never freeze them at `next build` time.
+export const dynamic = "force-dynamic";
 
 export const metadata: Metadata = {
   title: "pega-oferta — Motor open-source de grupos de ofertas",
@@ -20,7 +25,7 @@ export default function RootLayout({
   return (
     <html lang="pt-BR" suppressHydrationWarning>
       <body className="min-h-screen bg-background text-foreground antialiased">
-        {children}
+        <FeatureFlagsProvider flags={getFeatureFlags()}>{children}</FeatureFlagsProvider>
       </body>
     </html>
   );

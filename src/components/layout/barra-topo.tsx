@@ -5,6 +5,7 @@ import { usePathname } from "next/navigation";
 import { useEffect, useState } from "react";
 import { Calendar, Inbox, Plug, Share2, Workflow } from "lucide-react";
 import { PilulaTema } from "./tema";
+import { useFeatureFlags } from "@/components/feature-flags";
 
 /** Nome de cada tela, pelo caminho. O mais especifico ganha. */
 const TELAS: Array<[string, string]> = [
@@ -26,9 +27,10 @@ const TELAS: Array<[string, string]> = [
   ["/conta", "Conta"],
 ];
 
-function tituloDa(caminho: string) {
+function tituloDa(caminho: string, hidePedagio: boolean) {
   return (
-    TELAS.filter(([href]) => (href === "/" ? caminho === "/" : caminho === href || caminho.startsWith(`${href}/`))).sort(
+    TELAS.filter(([href]) => !(hidePedagio && href === "/pedagio"))
+      .filter(([href]) => (href === "/" ? caminho === "/" : caminho === href || caminho.startsWith(`${href}/`))).sort(
       (a, b) => b[0].length - a[0].length
     )[0]?.[1] ?? ""
   );
@@ -40,6 +42,7 @@ function tituloDa(caminho: string) {
  */
 export function BarraTopo({ ofertasPendentes = 0 }: { ofertasPendentes?: number }) {
   const caminho = usePathname();
+  const { hidePedagio } = useFeatureFlags();
   // A data so no navegador: evita diferenca entre o fuso do servidor e o seu
   const [hoje, setHoje] = useState("");
   useEffect(() => {
@@ -57,7 +60,7 @@ export function BarraTopo({ ofertasPendentes = 0 }: { ofertasPendentes?: number 
     <div className="mb-7 grid min-h-[44px] grid-cols-[minmax(0,1fr)_auto] items-center gap-3 sm:grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)]">
       <div className="flex min-w-0 items-center gap-3">
         <h1 className="font-display truncate text-[20px] font-extrabold leading-[1.15] tracking-[-0.035em] text-tinta sm:text-[24px] xl:text-[28px]">
-          {tituloDa(caminho)}
+          {tituloDa(caminho, hidePedagio)}
         </h1>
         <span className="hidden h-[30px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border border-linha bg-superficie px-3 text-[12px] font-semibold tabular-nums text-tinta-2 xl:inline-flex">
           <Calendar className="h-3.5 w-3.5" />

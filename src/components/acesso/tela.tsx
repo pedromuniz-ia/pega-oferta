@@ -1,5 +1,8 @@
+"use client";
+
 import type { ReactNode } from "react";
 import { AvatarLogo } from "@/components/ui/avatar-logo";
+import { useFeatureFlags } from "@/components/feature-flags";
 
 function IconeEspelho() {
   return (
@@ -154,6 +157,7 @@ export function TelaAcesso({
   sub?: ReactNode;
   children: ReactNode;
 }) {
+  const { hidePedagio } = useFeatureFlags();
   return (
     <div className="ac">
       <aside className="ac-equipe" aria-label="O que o Pega Oferta faz">
@@ -203,17 +207,19 @@ export function TelaAcesso({
           <div className="ac-corpo">{children}</div>
         </div>
 
-        <p className="ac-pedagio">
-          Grátis e aberto. O pedágio é seguir{" "}
-          <a href="https://x.com/mongarde_" target="_blank" rel="noreferrer">
-            @mongarde_
-          </a>{" "}
-          e{" "}
-          <a href="https://x.com/joaoedicao" target="_blank" rel="noreferrer">
-            @joaoedicao
-          </a>{" "}
-          no X.
-        </p>
+        {!hidePedagio && (
+          <p className="ac-pedagio">
+            Grátis e aberto. O pedágio é seguir{" "}
+            <a href="https://x.com/mongarde_" target="_blank" rel="noreferrer">
+              @mongarde_
+            </a>{" "}
+            e{" "}
+            <a href="https://x.com/joaoedicao" target="_blank" rel="noreferrer">
+              @joaoedicao
+            </a>{" "}
+            no X.
+          </p>
+        )}
       </main>
     </div>
   );

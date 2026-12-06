@@ -1,0 +1,32 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import {
+  getFeatureFlags,
+  isPedagioHidden,
+  isSubIdConventionEnabled,
+} from "../src/lib/feature-flags.ts";
+
+test("isPedagioHidden is false unless PEGA_OCULTAR_PEDAGIO=1", () => {
+  assert.equal(isPedagioHidden({}), false);
+  assert.equal(isPedagioHidden({ PEGA_OCULTAR_PEDAGIO: "" }), false);
+  assert.equal(isPedagioHidden({ PEGA_OCULTAR_PEDAGIO: "0" }), false);
+  assert.equal(isPedagioHidden({ PEGA_OCULTAR_PEDAGIO: "false" }), false);
+  assert.equal(isPedagioHidden({ PEGA_OCULTAR_PEDAGIO: "true" }), false);
+  assert.equal(isPedagioHidden({ PEGA_OCULTAR_PEDAGIO: "1" }), true);
+  assert.equal(isPedagioHidden({ PEGA_OCULTAR_PEDAGIO: " 1 " }), true);
+});
+
+test("isSubIdConventionEnabled is false unless PEGA_SUBID_CONVENCAO=1", () => {
+  assert.equal(isSubIdConventionEnabled({}), false);
+  assert.equal(isSubIdConventionEnabled({ PEGA_SUBID_CONVENCAO: "" }), false);
+  assert.equal(isSubIdConventionEnabled({ PEGA_SUBID_CONVENCAO: "0" }), false);
+  assert.equal(isSubIdConventionEnabled({ PEGA_SUBID_CONVENCAO: "false" }), false);
+  assert.equal(isSubIdConventionEnabled({ PEGA_SUBID_CONVENCAO: "1" }), true);
+  assert.equal(isSubIdConventionEnabled({ PEGA_SUBID_CONVENCAO: " 1 " }), true);
+});
+
+test("getFeatureFlags reflects PEGA_OCULTAR_PEDAGIO", () => {
+  assert.deepEqual(getFeatureFlags({}), { hidePedagio: false });
+  assert.deepEqual(getFeatureFlags({ PEGA_OCULTAR_PEDAGIO: "0" }), { hidePedagio: false });
+  assert.deepEqual(getFeatureFlags({ PEGA_OCULTAR_PEDAGIO: "1" }), { hidePedagio: true });
+});
