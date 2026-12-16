@@ -21,6 +21,8 @@ const account = {
   lastDisconnect: "2026-12-01T11:00:00Z",
 };
 const statusCall = { method: "GET", url: "/instance/status", token: apiToken, body: null };
+const accessCall = { ...statusCall, url: "/access/me" };
+const groupsUrl = "/groups?limit=200";
 const servers = [];
 const calls = [];
 let tempDirectory;
@@ -45,6 +47,7 @@ before(async () => {
       url: req.url,
       token: req.headers.token,
       body: raw ? JSON.parse(raw) : null,
+      ...(req.headers.inboxid && { inboxid: req.headers.inboxid }),
     };
     calls.push(call);
     const [status, body, headers] = await reply(call);
@@ -209,13 +212,15 @@ test("serves disconnected responses when either upstream setting is missing", as
 
 test("maps and sorts groups, caches the list, and reflects saved mirrors on cached results", async () => {
   const { request, espelhoFile } = await adapter();
-  reply = ({ url }) => url === "/instance/status"
-    ? [200, { instance: account }]
-    : [200, { groups: [
-      { JID: group, Name: "Offers", Participants: 30 },
-      { JID: "2@g.us", Name: "Owned", OwnerJID: "551100000001@s.whatsapp.net", Participants: 2 },
-      { JID: "3@g.us", Name: "Admin", IsAdmin: true, participants: [{}, {}, {}] },
-    ] }];
+  reply = ({ url }) => {
+    if (url === "/instance/status") return [200, { instance: account }];
+    if (url === "/access/me") return [200, { inbox_id: "r1", inboxes: [{ inbox_id: "r1" }, { inbox_id: "r2" }] }];
+    return [200, { groups: [
+      { id: "2@g.us", name: "Former owner", is_admin: false, owner: { phone: "5511900000001" }, participant_count: 2 },
+      { id: group, name: "Offers", participant_count: 30 },
+      { id: "3@g.us", name: "Admin", is_admin: true, participant_count: 3 },
+    ], total: 3 }];
+  };
   assert.deepEqual(await request("/grupos?instancia=unknown"), [200, { grupos: [] }]);
   assert.deepEqual(calls, []);
 
@@ -224,21 +229,22 @@ test("maps and sorts groups, caches the list, and reflects saved mirrors on cach
   const instance = { instancia: "principal", instancia_nome: "Offers", numero: "5511900000001" };
   assert.deepEqual(body.grupos, [
     { jid: "3@g.us", nome: "Admin", participantes: 3, espelhando: false, souAdmin: true, ...instance },
-    { jid: "2@g.us", nome: "Owned", participantes: 2, espelhando: false, souAdmin: true, ...instance },
     { jid: group, nome: "Offers", participantes: 30, espelhando: false, souAdmin: false, ...instance },
+    { jid: "2@g.us", nome: "Former owner", participantes: 2, espelhando: false, souAdmin: false, ...instance },
   ]);
-  const groupCall = { method: "POST", url: "/group/list", token: apiToken, body: { noParticipants: true } };
-  assert.deepEqual(calls, [statusCall, groupCall]);
+  const groupCall = { ...statusCall, url: groupsUrl, inboxid: "r1" };
+  assert.deepEqual(calls, [statusCall, accessCall, groupCall]);
 
   assert.deepEqual(await request("/espelho", { body: { grupos: [group, ` ${group} `, "", 3] } }), [200, {
     ok: true, grupos_espelhados: [group], importadas_historico: 0,
   }]);
   assert.deepEqual((await request("/status"))[1].grupos_espelhados, [group]);
   assert.equal((await request("/status"))[1].instancias[0].grupos_count, 3);
-  assert.equal((await request("/grupos?instancia=todas"))[1].grupos[2].espelhando, true);
-  assert.deepEqual(calls.filter(({ url }) => url === "/group/list"), [groupCall]);
+  assert.equal((await request("/grupos?instancia=todas"))[1].grupos[1].espelhando, true);
+  assert.deepEqual(calls.filter(({ url }) => url === groupsUrl), [groupCall]);
   await request("/grupos?forcar=1");
-  assert.deepEqual(calls.filter(({ url }) => url === "/group/list"), [groupCall, groupCall]);
+  assert.deepEqual(calls.filter(({ url }) => url === groupsUrl), [groupCall, groupCall]);
+  assert.deepEqual(calls.filter(({ url }) => url === "/access/me"), [accessCall]);
 
   const restarted = await adapter({ espelhoFile });
   assert.deepEqual((await restarted.request("/status"))[1].grupos_espelhados, [group]);
@@ -248,24 +254,38 @@ test("maps and sorts groups, caches the list, and reflects saved mirrors on cach
 
 test("combines all upstream group pages before sorting and caching", async () => {
   const { request } = await adapter();
-  reply = ({ url, body }) => {
+  reply = ({ url }) => {
     if (url === "/instance/status") return [200, { instance: account }];
-    if (body.offset === 50) return [200, {
-      groups: [{ JID: "2@g.us", Name: "Admin", OwnerIsAdmin: true, Participants: null, ParticipantCount: 42 }],
-      pagination: { hasMore: false },
-    }];
-    return [200, { groups: [{ JID: group }], pagination: { hasMore: true, nextOffset: 50 } }];
+    if (url === "/access/me") return [200, { inbox_id: "r1" }];
+    if (url === groupsUrl) return [200, { groups: [{ id: group }], total: 2, next_cursor: "a+b=" }];
+    return [200, { groups: [{ id: "2@g.us", name: "Admin", is_admin: true, participant_count: 42 }], total: 2 }];
   };
   const [code, result] = await request("/grupos");
   assert.equal(code, 200);
   assert.deepEqual(result.grupos.map(({ jid, souAdmin, participantes }) => [jid, souAdmin, participantes]), [
     ["2@g.us", true, 42], [group, false, 0],
   ]);
-  assert.deepEqual(calls.filter(({ url }) => url === "/group/list").map(({ body }) => body), [
-    { noParticipants: true }, { noParticipants: true, offset: 50 },
-  ]);
+  const pages = [groupsUrl, `${groupsUrl}&cursor=a%2Bb%3D`];
+  assert.deepEqual(calls.filter(({ url }) => url.startsWith("/groups")).map(({ url }) => url), pages);
   assert.deepEqual((await request("/grupos"))[1], result);
-  assert.equal(calls.filter(({ url }) => url === "/group/list").length, 2);
+  assert.equal(calls.filter(({ url }) => url.startsWith("/groups")).length, 2);
+});
+
+test("retries the inbox lookup after a failure and keeps serving cached groups when a refresh fails", async () => {
+  const { request } = await adapter();
+  let accessStatus = 500;
+  let groupsStatus = 200;
+  reply = ({ url }) => {
+    if (url === "/instance/status") return [200, { instance: account }];
+    if (url === "/access/me") return [accessStatus, { inbox_id: "r1" }];
+    return [groupsStatus, { groups: [{ id: group }], total: 1 }];
+  };
+  assert.deepEqual(await request("/grupos"), [200, { grupos: [] }]);
+  assert.ok(!calls.some(({ url }) => url === groupsUrl));
+  accessStatus = 200;
+  assert.equal((await request("/grupos"))[1].grupos.length, 1);
+  groupsStatus = 500;
+  assert.equal((await request("/grupos?forcar=1"))[1].grupos.length, 1);
 });
 
 test("maps full invite URLs and codes, with errors for unavailable invites", async () => {
@@ -522,7 +542,8 @@ test("disconnects only the requested instance, clears its cache and keeps it reg
   const id = second[1].instancia?.id;
   assert.ok(id);
   reply = ({ url }) => {
-    if (url === "/group/list") return [200, { groups: [{ JID: group }] }];
+    if (url === "/access/me") return [200, { inbox_id: "r1" }];
+    if (url === groupsUrl) return [200, { groups: [{ id: group }], total: 1 }];
     if (url === "/instance/disconnect") return [200, { ok: true }];
     if (url === "/instance/connect") return [200, { qrcode: rawQr }];
     return [200, { instance: account }];
@@ -593,9 +614,10 @@ test("routes groups, invites and sends by instance with separate caches", async 
   reply = async ({ url, token }) => {
     const secondary = token === secondToken;
     if (url === "/instance/status") return [200, { instance: { ...account, owner: secondary ? "5511900000002" : account.owner } }];
-    if (url === "/group/list") {
+    if (url === "/access/me") return [200, { inbox_id: secondary ? "r2" : "r1" }];
+    if (url === groupsUrl) {
       await delay(30);
-      return [200, { groups: [{ JID: group }, { JID: secondary ? "2@g.us" : group }] }];
+      return [200, { groups: [{ id: group }, { id: secondary ? "2@g.us" : group }], total: 2 }];
     }
     if (url.startsWith("/group/invitelink/")) return [200, { code: secondary ? "second" : "first" }];
     if (url === "/send/text") return [200, { id: secondary ? "second-message" : "first-message" }];
@@ -615,7 +637,9 @@ test("routes groups, invites and sends by instance with separate caches", async 
   assert.deepEqual(allGroups[1].grupos.map(({ jid, instancia, espelhando }) => [jid, instancia, espelhando]), [
     [group, "principal", true], [group, id, true], ["2@g.us", id, false],
   ]);
-  assert.deepEqual(calls.filter(({ url }) => url === "/group/list").map(({ token }) => token), [secondToken, apiToken, secondToken]);
+  assert.deepEqual(calls.filter(({ url }) => url === groupsUrl).map(({ token, inboxid }) => [token, inboxid]).sort(), [
+    [secondToken, "r2"], [secondToken, "r2"], [apiToken, "r1"],
+  ]);
   assert.deepEqual((await request("/status"))[1].instancias.map(({ grupos_count }) => grupos_count), [1, 2]);
 
   assert.deepEqual(await request(`/convite?jid=${group}&instancia=${id}`), [200, { ok: true, link: "https://chat.whatsapp.com/second" }]);

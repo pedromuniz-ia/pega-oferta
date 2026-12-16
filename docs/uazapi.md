@@ -6,4 +6,6 @@ The adapter stores panel-managed instances in `uazapi-instancias.json` under `PE
 
 The origin configured by the operator via `UAZAPI_SERVER` may use a private address. Other servers must resolve to public addresses unless the operator sets `PEGA_PERMITIR_ENDPOINT_LOCAL=1`.
 
+Groups come from the Orkesio route `GET /groups`, which reports `is_admin` directly. It needs an `inboxid` header, so the adapter looks the ID up once per instance with `GET /access/me` and keeps it in memory. Every other call still uses the uazapi routes.
+
 The contract tests use a local uazapi fixture. The next operational check, when an instance is available, is to pair it from the Connections panel.

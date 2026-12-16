@@ -49,6 +49,7 @@ interface SavedInstance {
 interface RegisteredInstance {
   settings: SavedInstance;
   source: "env" | "file";
+  inboxId?: string;
   status: InstanceStatus;
   statusExpires: number;
   pendingStatus?: Promise<InstanceStatus>;
@@ -135,13 +136,6 @@ function phoneNumber(value: string): string {
   return value.split(/[:@]/, 1)[0].replace(/\D/g, "");
 }
 
-function samePhoneNumber(first: string | null, second: string): boolean {
-  if (!first || !second) return false;
-  return first === second || (
-    first.startsWith("55") && first.slice(0, 4) === second.slice(0, 4) && first.slice(-8) === second.slice(-8)
-  );
-}
-
 function normalizeQr(input: unknown): string | null {
   const value = textValue(input);
   const prefix = value.match(/^data:image\/(?:png|jpeg|gif|webp);base64,/i)?.[0];
@@ -179,22 +173,18 @@ function instanceStatus(payload: unknown): InstanceStatus | undefined {
   };
 }
 
-function formatGroups(entries: unknown[], numero: string | null): GroupInfo[] {
+function formatGroups(entries: unknown[]): GroupInfo[] {
   const groups = new Map<string, GroupInfo>();
 
   for (const entry of entries) {
     const group = asRecord(entry);
-    const jid = textValue(group.JID, group.jid);
+    const jid = textValue(group.id);
     if (!jid || groups.has(jid)) continue;
-    const participants = group.ParticipantCount ?? group.Participants ?? group.participants;
     groups.set(jid, {
       jid,
-      nome: textValue(group.Name, group.name) || jid,
-      participantes: Array.isArray(participants) ? participants.length
-        : typeof participants === "number" ? participants : 0,
-      souAdmin: group.IsAdmin === true || group.OwnerIsAdmin === true ||
-        [group.OwnerJID, group.OwnerPN, group.Owner, group.owner]
-          .some((owner) => samePhoneNumber(numero, phoneNumber(textValue(owner)))),
+      nome: textValue(group.name) || jid,
+      participantes: typeof group.participant_count === "number" ? group.participant_count : 0,
+      souAdmin: group.is_admin === true,
     });
   }
 
@@ -420,7 +410,7 @@ export function createAdapterServer(config: AdapterConfig) {
   }
 
   async function upstream(
-    instance: Pick<SavedInstance, "server" | "token">,
+    instance: Pick<SavedInstance, "server" | "token"> & { inboxId?: string },
     route: string,
     body?: JsonRecord,
     timeout?: AbortSignal,
@@ -430,6 +420,7 @@ export function createAdapterServer(config: AdapterConfig) {
     const json = body ? JSON.stringify(body) : undefined;
     const method = body ? "POST" : "GET";
     const headers: Record<string, string> = { token };
+    if (instance.inboxId) headers.inboxid = instance.inboxId;
     if (json !== undefined) headers["Content-Type"] = "application/json";
     const signal = timeout ?? AbortSignal.timeout(
       route === "/instance/status" ? 5_000 : route.startsWith("/send/") ? 60_000 : 15_000,
@@ -594,23 +585,27 @@ export function createAdapterServer(config: AdapterConfig) {
     return registered.find((inst, index) => statuses[index].estado === "conectado" && instanceById(inst.settings.id) === inst);
   }
 
-  async function fetchGroups(inst: RegisteredInstance, numero: string | null): Promise<GroupInfo[]> {
+  async function fetchGroups(inst: RegisteredInstance): Promise<GroupInfo[]> {
     const timeout = AbortSignal.timeout(15_000);
+    if (!inst.inboxId) {
+      // Orkesio routes require the inbox ID, which the instance token can look up.
+      const access = asRecord(await upstream(inst.settings, "/access/me", undefined, timeout));
+      inst.inboxId = textValue(access.inbox_id);
+      if (!inst.inboxId) throw new Error("Missing inbox ID");
+    }
+    const target = { ...inst.settings, inboxId: inst.inboxId };
     const entries: unknown[] = [];
-    let offset = 0;
+    let cursor = "";
     while (true) {
-      const body = offset ? { noParticipants: true, offset } : { noParticipants: true };
-      const payload = await upstream(inst.settings, "/group/list", body, timeout);
-      const page = asRecord(payload);
-      const groups = Array.isArray(payload) ? payload : page.groups;
-      if (Array.isArray(groups)) entries.push(...groups);
+      const query = cursor ? `&cursor=${encodeURIComponent(cursor)}` : "";
+      const page = asRecord(await upstream(target, `/groups?limit=200${query}`, undefined, timeout));
+      if (!Array.isArray(page.groups)) throw new Error("Invalid group list");
+      entries.push(...page.groups);
 
-      const { hasMore, nextOffset } = asRecord(page.pagination);
-      if (hasMore !== true) return formatGroups(entries, numero);
-      if (typeof nextOffset !== "number" || !Number.isSafeInteger(nextOffset) || nextOffset <= offset) {
-        throw new Error("Invalid group pagination");
-      }
-      offset = nextOffset;
+      const next = textValue(page.next_cursor);
+      if (!next) return formatGroups(entries);
+      if (next === cursor) throw new Error("Invalid group pagination");
+      cursor = next;
     }
   }
 
@@ -634,7 +629,7 @@ export function createAdapterServer(config: AdapterConfig) {
       return Promise.resolve(inst.cachedGroups.groups);
     }
     if (inst.pendingGroups?.numero === numero) return inst.pendingGroups.promise;
-    const promise = fetchGroups(inst, numero)
+    const promise = fetchGroups(inst)
       .then((groups) => {
         if (inst.pendingGroups?.promise !== promise) return [];
         inst.cachedGroups = { groups, expires: Date.now() + GROUP_CACHE_TTL_MS, numero };
